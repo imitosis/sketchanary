@@ -316,6 +316,8 @@ body.hasstep .toast{bottom:calc(140px + env(safe-area-inset-bottom))}
 .sheet [hidden]{display:none!important}
 .notes{min-height:84px;resize:vertical;font:inherit;line-height:1.45;padding:10px 12px}
 .recbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.recbtns .btn{display:inline-flex;align-items:center;gap:6px}
+.dbxok{display:flex;gap:12px;align-items:center;margin:0 0 10px}.dbxok svg{width:34px;height:34px;color:var(--hi);flex:none}.dbxok div{display:flex;flex-direction:column}.dbxok small{color:var(--mute);font-size:13px}
+.btn.block{display:flex;width:100%;justify-content:center}
 </style>
 </head>
 <body>
@@ -361,43 +363,123 @@ body.hasstep .toast{bottom:calc(140px + env(safe-area-inset-bottom))}
 
 <script>
 /* ===== Speicher-Modul (GitHub-Version) =====
-   Ersetzt die claude.ai-Speicher durch den Browser-Speicher (IndexedDB) dieses Geräts.
-   Gleiche Schnittstelle wie auf claude.ai → später wird nur dieser Block gegen PocketBase getauscht. */
+   Daten + Bilder liegen im Browser (IndexedDB) dieses Geräts und werden mit einem eigenen
+   Dropbox-App-Ordner abgeglichen (Handy ↔ Tablet). Gleiche Schnittstelle wie auf claude.ai.
+   Dropbox: PKCE ohne Secret, Code kopieren statt Rücksprung, nur App-Ordner.
+   Abgleich: pro Eintrag gewinnt die neuere Änderung; Löschungen werden als Grabstein gemerkt. */
 (function(){
  if(window.claude&&window.claude.use)return; // auf claude.ai: Original verwenden
- const urls={};window.__blobUrl=id=>urls[id]||'';
- const open=()=>new Promise((res,rej)=>{const r=indexedDB.open('sketchanary',1);r.onupgradeneeded=()=>{const d=r.result;if(!d.objectStoreNames.contains('docs'))d.createObjectStore('docs');if(!d.objectStoreNames.contains('blobs'))d.createObjectStore('blobs')};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+ const DBX_KEY='__DBX_KEY__';
+ const urls={},btype={};window.__blobUrl=id=>urls[id]||'';
+ const open=()=>new Promise((res,rej)=>{const r=indexedDB.open('sketchanary',2);r.onupgradeneeded=()=>{const d=r.result;for(const n of ['docs','blobs','kv'])if(!d.objectStoreNames.contains(n))d.createObjectStore(n)};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
  const dbp=open();
  const tx=async(store,mode,fn)=>{const d=await dbp;return new Promise((res,rej)=>{const t=d.transaction(store,mode),s=t.objectStore(store);let out;Promise.resolve(fn(s)).then(v=>out=v);t.oncomplete=()=>res(out);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error||new Error('abort'))})};
  const req=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
- let cache=null;const listeners=new Set();
- const load=async()=>{if(cache)return cache;cache=new Map();await tx('docs','readonly',async s=>{const keys=await req(s.getAllKeys()),vals=await req(s.getAll());keys.forEach((k,i)=>cache.set(k,vals[i]))});return cache};
+ const kvGet=k=>tx('kv','readonly',s=>req(s.get(k)));const kvSet=(k,v)=>tx('kv','readwrite',s=>s.put(v,k));
+ let cache=null,stamps={};const listeners=new Set();
+ const load=async()=>{if(cache)return cache;cache=new Map();await tx('docs','readonly',async s=>{const keys=await req(s.getAllKeys()),vals=await req(s.getAll());keys.forEach((k,i)=>cache.set(k,vals[i]))});stamps=(await kvGet('stamps'))||{};
+  // Erstes Laden mit vorhandenen Daten: Stempel nachtragen
+  let add=0;for(const k of cache.keys())if(!stamps[k]){stamps[k]={t:1};add++}if(add)await kvSet('stamps',stamps);return cache};
  const fire=()=>{for(const l of listeners)try{l()}catch(e){}};
  const clone=v=>JSON.parse(JSON.stringify(v));
  const docSnap=(id,v)=>({id,exists:v!==undefined,data:()=>v===undefined?undefined:clone(v)});
  const colSnap=p=>{const pre=p+'/',docs=[];for(const [k,v] of cache)if(k.startsWith(pre)&&!k.slice(pre.length).includes('/'))docs.push(docSnap(k.slice(pre.length),v));return{docs,metadata:{fromCache:false}}};
+ const stamp=(k,del)=>{stamps[k]=del?{t:Date.now(),del:1}:{t:Date.now()};return kvSet('stamps',stamps)};
  const docRef=p=>({
   collection:n=>colRef(p+'/'+n),
-  async set(v){await load();const c=clone(v);await tx('docs','readwrite',s=>s.put(c,p));cache.set(p,c);fire()},
-  async delete(){await load();await tx('docs','readwrite',s=>s.delete(p));cache.delete(p);fire()},
+  async set(v){await load();const c=clone(v);await tx('docs','readwrite',s=>s.put(c,p));cache.set(p,c);await stamp(p);fire();soon()},
+  async delete(){await load();await tx('docs','readwrite',s=>s.delete(p));cache.delete(p);await stamp(p,1);fire();soon()},
   async get(){await load();return docSnap(p.split('/').pop(),cache.get(p))},
   onSnapshot(cb){const f=()=>cb(docSnap(p.split('/').pop(),cache.get(p)));listeners.add(f);load().then(f);return()=>listeners.delete(f)}
  });
  const colRef=p=>({doc:id=>docRef(p+'/'+id),onSnapshot(cb){const f=()=>cb(colSnap(p));listeners.add(f);load().then(f);return()=>listeners.delete(f)}});
  const nid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,10);
+ const ext=t=>t==='image/png'?'png':t==='image/webp'?'webp':t==='image/jpeg'?'jpg':'bin';
+ const typeOf=e=>({png:'image/png',webp:'image/webp',jpg:'image/jpeg'})[e]||'application/octet-stream';
+ const putBlob=async(id,b)=>{await tx('blobs','readwrite',s=>s.put(b,id));if(urls[id])URL.revokeObjectURL(urls[id]);urls[id]=URL.createObjectURL(b);btype[id]=b.type};
  const assets={
-  async upload(b){const id=nid();await tx('blobs','readwrite',s=>s.put(b,id));urls[id]=URL.createObjectURL(b);return{id}},
-  async delete(id){await tx('blobs','readwrite',s=>s.delete(id));if(urls[id]){URL.revokeObjectURL(urls[id]);delete urls[id]}}
+  async upload(b){const id=nid();await putBlob(id,b);await stamp('blob:'+id);soon();return{id}},
+  async delete(id){await tx('blobs','readwrite',s=>s.delete(id));if(urls[id]){URL.revokeObjectURL(urls[id]);delete urls[id]}await stamp('blob:'+id,1);soon()}
  };
- const loadBlobs=()=>tx('blobs','readonly',async s=>{const keys=await req(s.getAllKeys()),vals=await req(s.getAll());keys.forEach((k,i)=>{urls[k]=URL.createObjectURL(vals[i])})});
+ const loadBlobs=()=>tx('blobs','readonly',async s=>{const keys=await req(s.getAllKeys()),vals=await req(s.getAll());keys.forEach((k,i)=>{urls[k]=URL.createObjectURL(vals[i]);btype[k]=vals[i].type})});
  const downloads={async save({filename,data}){
   const b=data instanceof Blob?data:new Blob([data]);
   try{const f=new File([b],filename,{type:b.type||'application/octet-stream'});if(navigator.canShare&&navigator.canShare({files:[f]})&&/iPhone|iPad|Android/i.test(navigator.userAgent)){await navigator.share({files:[f]});return}}catch(e){if(e&&e.name==='AbortError'){const x=new Error('declined');x.code='declined';throw x}}
   const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=filename;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},4000);
  }};
+
+ /* ---------- Dropbox ---------- */
+ const LS={get:(k,d)=>{try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},set:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+ const b64=a=>btoa(String.fromCharCode(...new Uint8Array(a))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+ const DBX={s:LS.get('sk_dbx',null),url:'',state:'off',last:LS.get('sk_dbx_last',0),err:'',busy:false,
+  get on(){return !!(this.s&&this.s.rt)},
+  async prep(){const v=b64(crypto.getRandomValues(new Uint8Array(48)));LS.set('sk_dbx_v',v);const c=b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)));
+   this.url='https://www.dropbox.com/oauth2/authorize?'+new URLSearchParams({client_id:DBX_KEY,response_type:'code',code_challenge:c,code_challenge_method:'S256',token_access_type:'offline'});return this.url},
+  async finish(code){const r=await fetch('https://api.dropboxapi.com/oauth2/token',{method:'POST',body:new URLSearchParams({code:code.trim(),grant_type:'authorization_code',code_verifier:LS.get('sk_dbx_v',''),client_id:DBX_KEY})});
+   const j=await r.json().catch(()=>({}));if(!r.ok||!j.refresh_token)throw new Error(j.error_description||j.error||'code');
+   this.s={rt:j.refresh_token,at:j.access_token,exp:Date.now()+(j.expires_in-60)*1000};LS.set('sk_dbx',this.s);ui()},
+  async token(){const s=this.s;if(!s)throw new Error('off');if(s.at&&s.exp>Date.now())return s.at;
+   const r=await fetch('https://api.dropboxapi.com/oauth2/token',{method:'POST',body:new URLSearchParams({grant_type:'refresh_token',refresh_token:s.rt,client_id:DBX_KEY})});const j=await r.json().catch(()=>({}));
+   if(!r.ok){if(j.error==='invalid_grant'){this.s=null;LS.set('sk_dbx',null);this.err='Verbindung abgelaufen – bitte neu verbinden';ui()}throw new Error(j.error||('token '+r.status))}
+   this.s=Object.assign(s,{at:j.access_token,exp:Date.now()+(j.expires_in-60)*1000});LS.set('sk_dbx',this.s);return s.at},
+  async call(url,arg,body,json){const t=await this.token(),h={Authorization:'Bearer '+t};
+   if(json){h['Content-Type']='application/json'}else{h['Dropbox-API-Arg']=JSON.stringify(arg).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));if(body)h['Content-Type']='application/octet-stream'}
+   return fetch(url,{method:'POST',headers:h,body:json?JSON.stringify(arg):body})},
+  disconnect(){this.s=null;LS.set('sk_dbx',null);ui()}
+ };
+ const ui=()=>{try{window.dispatchEvent(new CustomEvent('sk-sync',{detail:{on:DBX.on,state:DBX.state,last:DBX.last,err:DBX.err}}))}catch(e){}};
+ let timer=0;function soon(ms=2500){if(!DBX.on)return;clearTimeout(timer);timer=setTimeout(()=>sync(),ms)}
+ async function pullData(){const r=await DBX.call('https://content.dropboxapi.com/2/files/download',{path:'/sketchanary.json'});
+  if(r.status===409)return{data:{docs:{}},rev:null};if(!r.ok)throw new Error('download '+r.status);
+  const meta=JSON.parse(r.headers.get('dropbox-api-result')||'{}');return{data:await r.json(),rev:meta.rev}}
+ async function listImgs(){const out=new Set();let r=await DBX.call('https://api.dropboxapi.com/2/files/list_folder',{path:'/bilder'},null,true);
+  if(r.status===409)return out;if(!r.ok)throw new Error('list '+r.status);let j=await r.json();
+  for(;;){for(const e of j.entries)if(e['.tag']==='file')out.add(e.name);if(!j.has_more)break;r=await DBX.call('https://api.dropboxapi.com/2/files/list_folder/continue',{cursor:j.cursor},null,true);if(!r.ok)throw new Error('list '+r.status);j=await r.json()}
+  return out}
+ let again=false;
+ async function sync(loud){
+  if(!DBX.on)return;if(DBX.busy){again=true;return}DBX.busy=true;DBX.state='sync';DBX.err='';ui();
+  try{
+   await load();
+   for(let attempt=0;attempt<3;attempt++){
+    const{data:remote,rev}=await pullData();const R=remote.docs||{};let changedLocal=false,changedRemote=false;
+    const keys=new Set([...Object.keys(R),...Object.keys(stamps)]);
+    for(const k of keys){const l=stamps[k],r=R[k];
+     if(r&&(!l||r.t>l.t)){ // Dropbox ist neuer
+      if(k.startsWith('blob:')){stamps[k]=r.del?{t:r.t,del:1}:{t:r.t};continue}
+      if(r.del){if(cache.has(k)){await tx('docs','readwrite',s=>s.delete(k));cache.delete(k);changedLocal=true}stamps[k]={t:r.t,del:1}}
+      else{const c=clone(r.d);await tx('docs','readwrite',s=>s.put(c,k));cache.set(k,c);stamps[k]={t:r.t};changedLocal=true}
+     }else if(l&&(!r||l.t>r.t)){ // dieses Gerät ist neuer
+      R[k]=l.del?{t:l.t,del:1}:k.startsWith('blob:')?{t:l.t}:{t:l.t,d:cache.get(k)};changedRemote=true}
+    }
+    await kvSet('stamps',stamps);if(changedLocal)fire();
+    // Bilder abgleichen
+    const have=await listImgs(),names={};for(const n of have)names[n.replace(/\.[a-z]+$/,'')]=n;
+    for(const k of Object.keys(stamps)){if(!k.startsWith('blob:'))continue;const id=k.slice(5),st=stamps[k];
+     if(st.del){if(names[id]){await DBX.call('https://api.dropboxapi.com/2/files/delete_v2',{path:'/bilder/'+names[id]},null,true);delete names[id]}if(urls[id]){await tx('blobs','readwrite',s=>s.delete(id));URL.revokeObjectURL(urls[id]);delete urls[id];}continue}
+     if(urls[id]&&!names[id]){const b=await tx('blobs','readonly',s=>req(s.get(id)));if(b){const up=await DBX.call('https://content.dropboxapi.com/2/files/upload',{path:'/bilder/'+id+'.'+ext(b.type),mode:'overwrite',mute:true},b);if(!up.ok)throw new Error('upload '+up.status)}}
+     else if(!urls[id]&&names[id]){const dl=await DBX.call('https://content.dropboxapi.com/2/files/download',{path:'/bilder/'+names[id]});if(dl.ok){const raw=await dl.blob();const b=new Blob([raw],{type:typeOf(names[id].split('.').pop())});await putBlob(id,b);changedLocal=true}}
+    }
+    // Bilder ohne Stempel (vor dem Verbinden angelegt) nachtragen
+    for(const id of Object.keys(urls))if(!stamps['blob:'+id]){stamps['blob:'+id]={t:Date.now()};R['blob:'+id]={t:stamps['blob:'+id].t};changedRemote=true;if(!names[id]){const b=await tx('blobs','readonly',s=>req(s.get(id)));if(b){const up=await DBX.call('https://content.dropboxapi.com/2/files/upload',{path:'/bilder/'+id+'.'+ext(b.type),mode:'overwrite',mute:true},b);if(!up.ok)throw new Error('upload '+up.status)}}}
+    await kvSet('stamps',stamps);if(changedLocal)fire();
+    if(!changedRemote)break;
+    const body=new Blob([JSON.stringify({v:1,at:new Date().toISOString(),docs:R})],{type:'application/json'});
+    const up=await DBX.call('https://content.dropboxapi.com/2/files/upload',{path:'/sketchanary.json',mode:rev?{'.tag':'update',update:rev}:'add',autorename:false,mute:true},body);
+    if(up.ok)break;if(up.status===409)continue; // in der Zwischenzeit von anderem Gerät geändert → nochmal abgleichen
+    throw new Error(up.status===507?'Dropbox ist voll':'upload '+up.status);
+   }
+   DBX.last=Date.now();LS.set('sk_dbx_last',DBX.last);DBX.state='ok';if(loud&&window.toast)window.toast('Mit Dropbox abgeglichen ✓');
+  }catch(e){DBX.state='err';DBX.err=e instanceof TypeError?'Keine Internetverbindung':(String(e.message||e).startsWith('Verbindung')?e.message:'Abgleich hat nicht geklappt ('+(e.message||e)+')');if(loud&&window.toast)window.toast(DBX.err)}
+  finally{DBX.busy=false;ui();if(again){again=false;soon(500)}}
+ }
+ window.SKETCH_SYNC={dbx:DBX,sync,keyOk:()=>DBX_KEY&&!DBX_KEY.startsWith('__')};
  const ready=Promise.all([load(),loadBlobs()]).catch(e=>{console.error(e)});
  try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
  window.SKETCH_LOCAL_DEVICE=true;
+ ready.then(()=>{if(DBX.on)sync()});
+ document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&DBX.on)soon(300)});
+ setInterval(()=>{if(document.visibilityState==='visible'&&DBX.on)sync()},120000);
  window.claude={use:async n=>{await ready;return n==='db'?{doc:docRef}:n==='user'?{id:async()=>'me'}:n==='assets'?assets:n==='downloads'?downloads:null}};
 })();
 </script>
@@ -456,7 +538,7 @@ function filtered(){
 }
 function render(){renderCore();stepUI();clearTimeout(stepT);stepT=setTimeout(checkSteps,700)}
 function renderCore(){
- {const n=terms.reduce((a,t)=>a+t.symbols.length,0),last=meta.lastBackup||0,b=$('#bdot');if(b)b.hidden=!(n>=3&&Date.now()-last>14*864e5)}
+ {const n=terms.reduce((a,t)=>a+t.symbols.length,0),last=meta.lastBackup||0,b=$('#bdot');if(b){const S=window.SKETCH_SYNC;b.hidden=S?(S.dbx.on&&S.dbx.state!=='err'):!(n>=3&&Date.now()-last>14*864e5)}}
  const nSym=terms.reduce((n,t)=>n+t.symbols.length,0);
  
  $('#tTerms').setAttribute('aria-selected',tab==='terms');$('#tSyms').setAttribute('aria-selected',tab==='syms');$('#tWish').setAttribute('aria-selected',tab==='wish');{const R=tab==='rec';$('#aHeft').toggleAttribute('aria-current',!R);$('#aReise').toggleAttribute('aria-current',R);if(R)$('#aReise').setAttribute('aria-current','page');else $('#aHeft').setAttribute('aria-current','page');document.querySelector('.tabs').hidden=R;document.body.classList.toggle('reise',R)}
@@ -657,7 +739,7 @@ ${tip?`Beim letzten Feedback war die Anregung zum Ausprobieren: „${tip}“. Sa
 
 /* ---------- sheets ---------- */
 const ov=$('#ov'),sheet=$('#sheet');
-function openSheet(html){sheet.classList.remove('full');sheet.innerHTML=html;sheet.dataset.rec='';ov.hidden=false;document.body.style.overflow='hidden';const f=sheet.querySelector('[autofocus]');f&&setTimeout(()=>f.focus(),60)}
+function openSheet(html){sheet.classList.remove('full');sheet.dataset.dbx='';sheet.innerHTML=html;sheet.dataset.rec='';ov.hidden=false;document.body.style.overflow='hidden';const f=sheet.querySelector('[autofocus]');f&&setTimeout(()=>f.focus(),60)}
 function closeSheet(){if(edDone){edDone('abort');return}if(CUT){const n=CUT.n;CUT=null;E=null;if(n)setTimeout(()=>toast(`${n} ${n===1?'Symbol':'Symbole'} von der Seite gespeichert ✓`),50)}ov.hidden=true;sheet.innerHTML='';document.body.style.overflow='';draft=null;E=null}
 const parseTags=s=>[...new Set(s.split(',').map(x=>x.trim()).filter(Boolean))];
 
@@ -691,7 +773,7 @@ function symSheet(tid,sid){
  const t=terms.find(x=>x.id===tid),s=t&&t.symbols.find(x=>x.id===sid);if(!s)return;
  const own=labs(s).filter(l=>!PRESETS.includes(l));
  openSheet(`<div class="shead"><button class="close" data-a="toTerm" aria-label="Zurück zum Begriff">‹</button><h2 class="name grow" style="margin:0">${esc(t.name)}</h2><button class="close" data-a="close" aria-label="Schließen">×</button></div>
- <div class="lb"><img src="${esc(src(s))}" alt="${esc(t.name)}"><button class="btn lbtn" data-a="edit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>Drehen &amp; zuschneiden</button></div>
+ <div class="lb"><img src="${esc(src(s))}" alt="${esc(t.name)}"><button class="btn lbtn" data-a="edit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>Bearbeiten · Radieren</button></div>
  <label class="f">Merkmale</label>
  <div class="chips">${[...new Set([...PRESETS,...labs(s)])].map(c=>`<button class="chip${labs(s).includes(c)?' on':''}" data-chip="${esc(c)}">${esc(c)}</button>`).join('')}</div>
  <input class="in" id="sLabel" value="${esc(own.join(', '))}" placeholder="Eigenes Merkmal hinzufügen …" style="margin-top:10px">
@@ -711,7 +793,7 @@ async function loadSource(x){
  // immer auf Weiß legen: durchsichtige Stellen (z. B. bereits freigestellte Symbole) werden sonst schwarz
  {const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';g.drawImage(img,0,0,c.width,c.height)}if(rev)URL.revokeObjectURL(url);return c;
 }
-function editor(source,{title='Ausschnitt wählen',upload=false,free=false,full=false,max=2000,bg=true}={}){
+function editor(source,{title='Ausschnitt wählen',upload=false,free=false,full=false,max=1200,bg=true}={}){
  return new Promise(async res=>{
   edDone=v=>{edDone=null;E=null;res(v)};
   openSheet(`<div class="shead"><h2 class="name grow" style="margin:0">${esc(title)}</h2><button class="close" data-a="close" aria-label="Schließen">×</button></div>
@@ -906,7 +988,7 @@ async function recCrop(rec){
 }
 async function editSym(tid,sid){
  const t=terms.find(x=>x.id===tid),s=t&&t.symbols.find(x=>x.id===sid);if(!s)return;
- const r=await editor(src(s),{title:'Drehen & zuschneiden',free:true,full:true});
+ const r=await editor(src(s),{title:'Bearbeiten',free:true,full:true});
  if(r instanceof Blob){
   sheet.classList.add('busy');
   try{const old=s.asset,n=await storeBlob(r);if(local)s.url=n.url;else s.asset=n.asset;await save(t);if(!local&&old&&assets)assets.delete(old).catch(()=>{});toast('Bild gespeichert')}
@@ -949,7 +1031,7 @@ async function cutPage(source,{title='Seite zerschneiden'}={}){
  <div class="actions"><span class="sp"></span><button class="btn pri" data-a="cutSave">Speichern</button></div>`);sheet.classList.add('full');
  let cv;try{cv=await loadSource(source)}catch(e){toast('Bild konnte nicht geöffnet werden.');return closeSheet()}
  if(!CUT)return;
- E={img:cv,r90:0,fine:0,sq:false,max:2000,c:null,rc:null,dw:0,dh:0,cut:true,step:1};
+ E={img:cv,r90:0,fine:0,sq:false,max:1200,c:null,rc:null,dw:0,dh:0,cut:true,step:1};
  let pt=0;E.onCrop=()=>{clearTimeout(pt);pt=setTimeout(cutPreview,120)};
  if($('#zoom'))$('#zoom').addEventListener('input',e=>{if(!E)return;const c=E.c,cx=c.x+c.w/2,cy=c.y+c.h/2,f=+e.target.value/100,a=c.w/Math.max(c.w,c.h),b=c.h/Math.max(c.w,c.h);const w=a*f,h=b*f;E.c={w,h,x:Math.max(0,Math.min(1-w,cx-w/2)),y:Math.max(0,Math.min(1-h,cy-h/2))};edCrop()});
  cropDrag();edBuild();E.c=cutStart();edCrop();cutCount();
@@ -1006,7 +1088,7 @@ async function cutSave(){
  const bg=$('#cutBg').checked;if(bg!==bgPref())setMeta({bgOn:bg});
  sheet.classList.add('busy');
  try{
-  const o=cropCanvas(2000,1000);const al=erOut(o,bg?clearBg(o,bgStr()):false);const b=await canvasBlob(o,al);if(!b)throw 0;
+  const o=cropCanvas(1200,1000);const al=erOut(o,bg?clearBg(o,bgStr()):false);const b=await canvasBlob(o,al);if(!b)throw 0;
   const sym=await storeBlob(b);sym.labels=[...CUT.labels];
   let t=terms.find(x=>norm(x.name)===norm(name));const fresh=!t;
   if(fresh)t={id:nid(),name,tags:[],cols:cfil?[cfil]:[],symbols:[],ts:Date.now()};
@@ -1158,6 +1240,34 @@ function bakSheet(){
  </div><input type="file" id="zipIn" accept=".zip,application/zip" style="position:fixed;left:-9999px;opacity:0">`);
  $('#zipIn').addEventListener('change',e=>{const f=e.target.files[0];e.target.value='';if(f)importZip(f)});
 }
+
+/* ---------- Dropbox-Abgleich (GitHub-Version) ---------- */
+function dbxSheet(){
+ const S=window.SKETCH_SYNC,D=S.dbx,n=terms.reduce((a,t)=>a+t.symbols.length,0);
+ const ic=d=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+ const when=D.last?new Date(D.last).toLocaleString('de-AT',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'';
+ const sel=(q||fsel.size)?filtered().length:0;
+ const extra=`<div class="bk" style="margin-top:18px">
+  <button class="opt" data-b="pdf">${ic('<path d="M7 8V4h10v4"/><rect x="4" y="8" width="16" height="8" rx="1.5"/><path d="M7 14h10v6H7z"/>')}<span><b>Als PDF zum Drucken</b><small>Alle Symbole A–Z auf A4.</small></span></button>
+  ${sel?`<label class="chk"><input type="checkbox" id="onlySel"> Nur die aktuelle Auswahl drucken (${sel})</label>`:''}
+  <label class="opt" for="zipIn" data-b="imp">${ic('<path d="M12 15V4m-4.5 4.5L12 4l4.5 4.5"/><path d="M4.5 15.5v3a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-3"/>')}<span><b>Alte Sicherungsdatei einspielen</b><small>ZIP aus der früheren Version. Vorhandenes bleibt, Neues wird ergänzt.</small></span></label>
+ </div><input type="file" id="zipIn" accept=".zip,application/zip" style="position:fixed;left:-9999px;opacity:0">`;
+ let body;
+ if(!S.keyOk())body=`<p class="hint">Die Dropbox-Verbindung ist noch nicht fertig eingerichtet (App key fehlt).</p>`;
+ else if(D.on)body=`<div class="dbxok">${ic('<path d="M7 18a4.5 4.5 0 0 1-.6-9 6 6 0 0 1 11.6 1.5A3.8 3.8 0 0 1 17.5 18z"/><path d="M9.5 13l2 2 3.5-4"/>')}<div><b>Mit Dropbox verbunden</b><small>${D.state==='sync'?'Wird gerade abgeglichen …':D.state==='err'?esc(D.err):when?'Zuletzt abgeglichen: '+when:'Noch nicht abgeglichen'}</small></div></div>
+  <p class="hint">${terms.length} Begriffe · ${n} Symbole · ${recs().length} Recordings. Alles wird automatisch in deiner Dropbox gesichert und mit deinen anderen Geräten abgeglichen. Dropbox hebt auch ältere Versionen auf.</p>
+  <button class="btn" data-a="dbxNow">Jetzt abgleichen</button>`;
+ else body=`<p class="hint" style="margin-top:0">${D.err?`<b>${esc(D.err)}</b><br>`:''}Verbinde Sketchanary einmal mit deiner Dropbox. Dann wird alles automatisch gesichert und Handy und Tablet bleiben gleich. Am iPhone einmal pro Home-Bildschirm-Icon.</p>
+  <a class="btn pri block" id="dbxLink" href="#" target="_blank" rel="noopener">1 · Bei Dropbox anmelden</a>
+  <p class="hint">Bei Dropbox auf <b>„Zulassen“</b> tippen, den angezeigten Code kopieren, hierher zurückkommen und einfügen:</p>
+  <div class="lrow"><input class="in" id="dbxCode" placeholder="Code einfügen" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn pri" data-a="dbxOk">2 · Verbinden</button></div>`;
+ openSheet(`<div class="shead"><h2 class="name grow" style="margin:0">Dropbox</h2><button class="close" data-a="close" aria-label="Schließen">×</button></div>${body}${extra}
+ ${D.on?'<button class="linkbtn" data-a="dbxOff" style="margin-top:16px">Dropbox auf diesem Gerät trennen</button>':''}`);
+ sheet.dataset.dbx='1';
+ $('#zipIn').addEventListener('change',e=>{const f=e.target.files[0];e.target.value='';if(f)importZip(f)});
+ const l=$('#dbxLink');if(l){D.prep().then(u=>{l.href=u});l.addEventListener('click',ev=>{if(l.getAttribute('href')==='#'){ev.preventDefault();toast('Einen Moment …')}})}
+}
+window.addEventListener('sk-sync',()=>{render();if(sheet.dataset.dbx==='1'&&!sheet.hidden&&!document.activeElement.matches('#dbxCode'))dbxSheet()});
 async function exportZip(){
  if(!terms.length&&!recs().length&&!wishes().length)return toast('Noch nichts zu sichern.');
  sheet.classList.add('busy');toast('Sicherung wird erstellt …');
@@ -1258,7 +1368,7 @@ function confirmSheet(text,yes,onYes){
  openSheet(`<h2 class="name" style="margin:0 0 8px">${text}</h2><p style="color:var(--mute);margin:0">Das kann nicht rückgängig gemacht werden.</p><div class="actions"><span class="sp"></span><button class="btn ghost" data-a="close">Abbrechen</button><button class="btn danger" id="yes">${yes}</button></div>`);
  $('#yes').onclick=onYes;
 }
-let tt;function toast(m){const e=$('#toast');e.textContent=m;e.hidden=false;clearTimeout(tt);tt=setTimeout(()=>e.hidden=true,3200)}
+window.toast=m=>toast(m);let tt;function toast(m){const e=$('#toast');e.textContent=m;e.hidden=false;clearTimeout(tt);tt=setTimeout(()=>e.hidden=true,3200)}
 
 /* ---------- events ---------- */
 $('#q').addEventListener('input',e=>{q=e.target.value;$('#qx').hidden=!q;render()});
@@ -1266,7 +1376,8 @@ $('#qx').onclick=()=>{q='';$('#q').value='';$('#qx').hidden=true;render();$('#q'
 $('#fbtn').onclick=()=>{fopen=!fopen;render()};
 $('#filters').addEventListener('click',e=>{const b=e.target.closest('[data-f]');if(!b)return;const v=b.dataset.f;if(v==='__close'){fopen=false;return render()}fsel=v?new Set([v]):new Set();fopen=false;render()});
 $('#tTerms').onclick=()=>{tab='terms';render()};$('#tSyms').onclick=()=>{tab='syms';render()};$('#tWish').onclick=()=>{tab='wish';fopen=false;render()};let lastHeft='terms';$('#aHeft').onclick=()=>{tab=lastHeft;render();scrollTo(0,0)};$('#aReise').onclick=()=>{if(tab!=='rec')lastHeft=tab;tab='rec';fopen=false;render();scrollTo(0,0)};
-$('#bakBtn').onclick=bakSheet;$('#badgeBtn').onclick=badgeSheet;$('#step').addEventListener('click',e=>{const sg=e.target.closest('[data-a]');if(!sg)return;if(sg.dataset.a==='stepGo')stepGo();else if(sg.dataset.a==='stepSnooze'){setMeta({stepSnooze:today()});toast('Für heute ausgeblendet – morgen ist er wieder da.')}});$('#cheer').onclick=()=>{clearTimeout($('#cheer')._t);endCheer()};
+if(window.SKETCH_SYNC){const bb=$('#bakBtn');bb.setAttribute('aria-label','Dropbox');bb.title='Dropbox';bb.querySelector('svg').innerHTML='<path d="M7 18a4.5 4.5 0 0 1-.6-9 6 6 0 0 1 11.6 1.5A3.8 3.8 0 0 1 17.5 18z"/>'}
+$('#bakBtn').onclick=()=>window.SKETCH_SYNC?dbxSheet():bakSheet();$('#badgeBtn').onclick=badgeSheet;$('#step').addEventListener('click',e=>{const sg=e.target.closest('[data-a]');if(!sg)return;if(sg.dataset.a==='stepGo')stepGo();else if(sg.dataset.a==='stepSnooze'){setMeta({stepSnooze:today()});toast('Für heute ausgeblendet – morgen ist er wieder da.')}});$('#cheer').onclick=()=>{clearTimeout($('#cheer')._t);endCheer()};
 $('#newBtn').onclick=()=>{if(tab==='rec'){if(!local&&!assets)return toast('Hochladen geht nur mit Bearbeitungsrechten.');$('#recFile').click()}else if(tab==='wish'){const i=$('#wIn');if(i)i.focus()}else newTerm(q.trim())};
 $('#pageFile').addEventListener('change',e=>{const f=e.target.files[0];e.target.value='';if(f){if(draft){draft=null}cutPage(f)}});
 $('#recFile').addEventListener('change',e=>{const f=e.target.files[0];e.target.value='';if(f)newRecFrom(f)});
@@ -1308,6 +1419,9 @@ sheet.addEventListener('click',e=>{
  else if(k==='edit')editSym(sheet.dataset.term,sheet.dataset.sid);
  else if(k==='edSave')edSave();
  else if(k==='edNext')enterFine();
+ else if(k==='dbxNow')window.SKETCH_SYNC.sync(true);
+ else if(k==='dbxOff'){if(confirm('Dropbox auf diesem Gerät trennen? Deine Daten bleiben in Dropbox und hier.')){window.SKETCH_SYNC.dbx.disconnect();toast('Getrennt')}}
+ else if(k==='dbxOk'){const c=($('#dbxCode')||{}).value||'';if(!c.trim())return toast('Bitte den Code von Dropbox einfügen');window.SKETCH_SYNC.dbx.finish(c).then(()=>{toast('Mit Dropbox verbunden ✓');sheet.dataset.dbx='1';window.SKETCH_SYNC.sync(true)}).catch(err=>toast(err instanceof TypeError?'Keine Verbindung zu Dropbox':'Der Code hat nicht geklappt – bitte nochmal ab Schritt 1'))}
  else if(k==='recCrop'){const r=recs().find(x=>x.id===sheet.dataset.rec);if(r)recCrop(r)}
  else if(k==='edCancel'&&edDone)edDone('skip');
  else if(k==='edOrig'&&edDone)edDone('orig');
@@ -1364,7 +1478,7 @@ render();
  col.onSnapshot(snap=>{
   if(!snap.metadata.fromCache)clearTimeout(slow);
   terms=snap.docs.map(d=>{const v=JSON.parse(JSON.stringify(d.data()||{}));return{id:d.id,name:v.name||'',tags:v.tags||[],cols:v.cols||[],symbols:v.symbols||[],ts:v.ts||0}});
-  if(!loaded&&window.SKETCH_LOCAL_DEVICE)setTimeout(()=>{const n=terms.reduce((x,t)=>x+t.symbols.length,0),d=meta.lastBackup?(Date.now()-meta.lastBackup)/864e5:99;let k='';try{k=localStorage.getItem('bakNag')||''}catch(e){}const td=new Date().toDateString();if(n>=5&&d>14&&k!==td){try{localStorage.setItem('bakNag',td)}catch(e){}toast('Zeit für eine Sicherung – oben rechts auf den Pfeil.')}},2500);
+  if(!loaded&&window.SKETCH_SYNC)setTimeout(()=>{const S=window.SKETCH_SYNC,n=terms.reduce((x,t)=>x+t.symbols.length,0);let k='';try{k=localStorage.getItem('dbxNag')||''}catch(e){}const td=new Date().toDateString();if(!S.dbx.on&&n>=1&&k!==td){try{localStorage.setItem('dbxNag',td)}catch(e){}toast('Verbinde Dropbox (Wolke oben rechts), damit nichts verloren geht.')}},2500);
   loaded=true;render();
  },err=>{clearTimeout(slow);loaded=true;toast('Verbindung zur Bibliothek unterbrochen.');render()});
 })();
