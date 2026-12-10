@@ -318,6 +318,9 @@ body.hasstep .toast{bottom:calc(140px + env(safe-area-inset-bottom))}
 .recbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.recbtns .btn{display:inline-flex;align-items:center;gap:6px}
 .dbxok{display:flex;gap:12px;align-items:center;margin:0 0 10px}.dbxok svg{width:34px;height:34px;color:var(--hi);flex:none}.dbxok div{display:flex;flex-direction:column}.dbxok small{color:var(--mute);font-size:13px}
 .btn.block{display:flex;width:100%;justify-content:center}
+.pages{display:flex;flex-direction:column;gap:10px}.pages.multi{flex-direction:row;overflow-x:auto;scroll-snap-type:x mandatory;gap:10px;margin:0 -4px;padding:0 4px 4px}.pages.multi .pg{flex:0 0 88%;scroll-snap-align:center}
+.pg{margin:0}.pg figcaption{display:flex;align-items:center;gap:6px;margin-top:6px}.pg .pgn{flex:1;font-size:13px;color:var(--mute)}.pg figcaption .ico{width:40px;height:40px}.pg figcaption .pgn+.ico{margin-left:auto}.pg figcaption:not(:has(.pgn)){justify-content:flex-end}
+.addpg{display:inline-flex;align-items:center;gap:6px;margin-top:8px}
 </style>
 </head>
 <body>
@@ -351,7 +354,7 @@ body.hasstep .toast{bottom:calc(140px + env(safe-area-inset-bottom))}
 
 <div class="ov" id="ov" hidden><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
 <input type="file" id="pageFile" accept="image/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0" tabindex="-1" aria-hidden="true">
-<input type="file" id="recFile" accept="image/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0" tabindex="-1" aria-hidden="true">
+<input type="file" id="recFile" accept="image/*" multiple style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0" tabindex="-1" aria-hidden="true">
 <input type="file" id="file" accept="image/*" multiple style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0" tabindex="-1" aria-hidden="true">
 <nav class="bnav" aria-label="Bereiche">
  <button id="aHeft" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5A1.5 1.5 0 0 1 5.5 3H19v15H5.5A1.5 1.5 0 0 0 4 19.5z"/><path d="M4 19.5A1.5 1.5 0 0 0 5.5 21H19v-3"/><path d="M8 7h7M8 10.5h5"/></svg><span>Vokabelheft</span></button>
@@ -631,7 +634,7 @@ function renderRec(){
  if(ms)h+=`<div class="mile">${esc(ms)}</div>`;
  if(!n){m.innerHTML=h+'<div class="empty-state"><h2>Los geht’s</h2><p>Fotografier dein nächstes Recording und lad es hier hoch. Das Datum kommt automatisch dazu, Feedback holst du dir, wenn du magst.</p></div>';return}
  if(!list.length){m.innerHTML=h+`<div class="empty-state"><h2>Nichts gefunden</h2><p>Kein Recording passt zu „${esc(q)}“.</p></div>`;return}
- m.innerHTML=h+'<div class="rgrid">'+list.map(r=>`<button class="card rcard" data-rec="${r.id}"><div class="img"><img src="${esc(src(r))}" alt="" loading="lazy"></div><b>${esc(r.name||'Ohne Namen')}</b><span>${fmtDate(r.date)}${r.feedback?' · <i class="fbtag">Feedback</i>':''}${r.notes?' · <i class="fbtag">Erkenntnis</i>':''}</span></button>`).join('')+'</div>';
+ m.innerHTML=h+'<div class="rgrid">'+list.map(r=>`<button class="card rcard" data-rec="${r.id}"><div class="img"><img src="${esc(src(r))}" alt="" loading="lazy"></div><b>${esc(r.name||'Ohne Namen')}</b><span>${fmtDate(r.date)}${r.feedback?' · <i class="fbtag">Feedback</i>':''}${(r.pages||[]).length?` · ${(r.pages.length+1)} Blätter`:''}${r.notes?' · <i class="fbtag">Erkenntnis</i>':''}</span></button>`).join('')+'</div>';
 }
 function splitShare(v){
  v=(v||'').trim();const m=v.match(/https?:\/\/[^\s<>"']+/);if(!m)return{url:'',title:''};
@@ -661,14 +664,24 @@ function applyLink(rr,raw){
  if(!rr.name)toast('Bei diesem Link steht kein Titel dabei – bitte kurz eintippen.');else if(title||nameFromLink(url))toast('Name aus dem Link übernommen ✓');
  return true;
 }
-async function newRecFrom(file){
+const recImgs=r=>[{asset:r.asset,url:r.url},...(r.pages||[])];
+async function recAddPages(id,files){
+ for(const f of files){
+  const out=await editor(f,{title:'Blatt zuschneiden',upload:true,free:true,full:true,max:2200,bg:false});
+  if(out==='abort')break;if(out==='skip')continue;
+  try{const b=out==='orig'?await prep(f,2200):out,st=await storeBlob(b),cur=recs().find(x=>x.id===id);if(!cur)break;
+   cur.pages=[...(cur.pages||[]),local?{url:st.url}:{asset:st.asset}];await sSave('rec',cur)}catch(e){toast('Speichern hat nicht geklappt.')}
+ }
+ if(recs().some(x=>x.id===id))recSheet(id);else closeSheet();
+}
+async function newRecFrom(file,more=[]){
  const r=await editor(file,{title:'Recording zuschneiden',upload:true,free:true,full:true,max:2200,bg:false});
  if(r==='abort'||r==='skip'){closeSheet();return}
  sheet.classList.add('busy');toast('Wird gespeichert …');
  try{
   const b=r==='orig'?await prep(file,2200):r,st=await storeBlob(b);
   const rec={id:nid(),name:'',link:'',date:Date.now(),ts:Date.now(),asset:st.asset,url:st.url,feedback:null};
-  await sSave('rec',rec);sheet.classList.remove('busy');recSheet(rec.id,true);
+  await sSave('rec',rec);sheet.classList.remove('busy');if(more.length){await recAddPages(rec.id,more)}recSheet(rec.id,true);
   const n=recs().length,ms=milestone(n);toast(ms||'Recording gespeichert ✓');
   readTitle(rec,b);
  }catch(e){sheet.classList.remove('busy');toast('Speichern hat nicht geklappt.');closeSheet()}
@@ -698,13 +711,13 @@ function fmtFb(t){
 function recSheet(id,fresh){
  const r=recs().find(x=>x.id===id);if(!r)return closeSheet();
  openSheet(`<div class="shead"><h2 class="name grow" style="margin:0">Recording</h2><button class="close" data-a="close" aria-label="Schließen">×</button></div>
- <div class="lb"><img src="${esc(src(r))}" alt=""></div>
+ ${(()=>{const im=recImgs(r),n=im.length;return `<div class="pages${n>1?' multi':''}">${im.map((x,i)=>`<figure class="pg" data-pg="${i}"><div class="lb"><img src="${esc(src(x))}" alt="Blatt ${i+1}"></div><figcaption>${n>1?`<span class="pgn">Blatt ${i+1} von ${n}</span>`:''}<button class="btn ghost ico" data-a="recCrop" data-pg="${i}" title="Ausschnitt ändern" aria-label="Ausschnitt ändern"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg></button><button class="btn ghost ico" data-a="recCut" data-pg="${i}" title="Symbole daraus ins Heft" aria-label="Symbole daraus ins Heft"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12"/></svg></button>${n>1?`<button class="btn ghost ico" data-a="recPgDel" data-pg="${i}" title="Blatt entfernen" aria-label="Blatt entfernen"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>`:''}</figcaption></figure>`).join('')}</div>
+ <button class="btn addpg" data-a="recPgAdd"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> Weiteres Blatt hinzufügen</button>`})()}
  <p class="hint" style="margin-top:8px">${fmtDate(r.date)}</p>
+ <label class="f" for="rNotes">Meine Erkenntnisse</label><textarea class="in notes" id="rNotes" rows="4" placeholder="Was ist mir aufgefallen? Was mache ich nächstes Mal anders?">${esc(r.notes||'')}</textarea>
  <label class="f" for="rName">Session</label><div class="lrow"><input class="in" id="rName" value="${esc(r.name)}" placeholder="Was hast du mitgezeichnet?" ${fresh&&!sampleFn?'autofocus':''}>${sampleFn?'<button class="btn" id="rTitleBtn" data-a="readTitle">Aus Bild lesen</button>':''}</div>
  <label class="f" for="rLink">Link <span class="opt">optional</span></label><div class="lrow"><input class="in" id="rLink" value="${esc(r.link||'')}" placeholder="https://…" inputmode="url">${r.link?`<a class="btn" href="${esc(r.link)}" target="_blank" rel="noopener">Öffnen ↗</a>`:''}</div>
  ${sampleFn?'<div class="hint">Den Titel lese ich beim Hochladen automatisch aus der größten Schrift im Bild. Stimmt er nicht, einfach überschreiben.</div>':''}
- <label class="f" for="rNotes">Meine Erkenntnisse <span class="opt">optional</span></label><textarea class="in notes" id="rNotes" rows="3" placeholder="Was ist mir aufgefallen? Was mache ich nächstes Mal anders?">${esc(r.notes||'')}</textarea>
- <div class="recbtns"><button class="btn" data-a="recCrop"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg> Ausschnitt ändern</button><button class="btn" data-a="recCut"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/></svg> Symbole daraus ins Heft</button></div>
  <div class="fbbox" id="fbBox">${r.feedback?`<div class="fbhead"><b>Feedback</b><span>${fmtDate(r.feedback.ts)}</span></div><div class="fbtext">${fmtFb(r.feedback.text)}</div>`:''}
   ${sampleFn||local?`<button class="btn ${r.feedback?'':'pri'}" data-a="getFb" id="fbBtn">${r.feedback?'Neues Feedback holen':'Feedback holen'}</button>`:'<p class="hint">Feedback kommt, sobald euer Server läuft.</p>'}</div>
  <div class="actions"><button class="btn danger" data-a="delRec">Recording löschen</button><span class="sp"></span><button class="btn pri" data-a="close">Fertig</button></div>`);
@@ -739,7 +752,7 @@ ${tip?`Beim letzten Feedback war die Anregung zum Ausprobieren: „${tip}“. Sa
 
 /* ---------- sheets ---------- */
 const ov=$('#ov'),sheet=$('#sheet');
-function openSheet(html){sheet.classList.remove('full');sheet.dataset.dbx='';sheet.innerHTML=html;sheet.dataset.rec='';ov.hidden=false;document.body.style.overflow='hidden';const f=sheet.querySelector('[autofocus]');f&&setTimeout(()=>f.focus(),60)}
+function openSheet(html){sheet.classList.remove('full');sheet.dataset.dbx='';if(!html.includes('data-a="recPgAdd"'))sheet.dataset.addpg='';sheet.innerHTML=html;sheet.dataset.rec='';ov.hidden=false;document.body.style.overflow='hidden';const f=sheet.querySelector('[autofocus]');f&&setTimeout(()=>f.focus(),60)}
 function closeSheet(){if(edDone){edDone('abort');return}if(CUT){const n=CUT.n;CUT=null;E=null;if(n)setTimeout(()=>toast(`${n} ${n===1?'Symbol':'Symbole'} von der Seite gespeichert ✓`),50)}ov.hidden=true;sheet.innerHTML='';document.body.style.overflow='';draft=null;E=null}
 const parseTags=s=>[...new Set(s.split(',').map(x=>x.trim()).filter(Boolean))];
 
@@ -980,10 +993,10 @@ async function storeBlob(b){
  if(local)return{id:nid(),url:URL.createObjectURL(b),label:'',ts:Date.now()};
  const r=await assets.upload(b);return{id:nid(),asset:r.id,label:'',ts:Date.now()};
 }
-async function recCrop(rec){
- const id=rec.id,r=await editor(src(rec),{title:'Ausschnitt ändern',free:true,full:true,max:2200,bg:false});
+async function recCrop(rec,pg=0){
+ const id=rec.id,img=recImgs(rec)[pg]||recImgs(rec)[0],r=await editor(src(img),{title:'Ausschnitt ändern',free:true,full:true,max:2200,bg:false});
  const cur=recs().find(x=>x.id===id);
- if(r instanceof Blob&&cur){try{const n=await storeBlob(r);if(local)cur.url=n.url;else{cur.asset=n.asset;delete cur.url}await sSave('rec',cur);toast('Ausschnitt gespeichert')}catch(e){toast('Speichern hat nicht geklappt.')}}
+ if(r instanceof Blob&&cur){try{const n=await storeBlob(r),v=local?{url:n.url}:{asset:n.asset};if(pg>0&&cur.pages&&cur.pages[pg-1]){cur.pages[pg-1]=v}else{if(local)cur.url=n.url;else{cur.asset=n.asset;delete cur.url}}await sSave('rec',cur);toast('Ausschnitt gespeichert')}catch(e){toast('Speichern hat nicht geklappt.')}}
  if(cur)recSheet(id);else closeSheet();
 }
 async function editSym(tid,sid){
@@ -1287,7 +1300,7 @@ async function exportZip(){
   for(const r of [...recs()].sort((a,b)=>a.date-b.date)){
    let file='lernreise/'+new Date(r.date).toISOString().slice(0,10)+'_'+slug(r.name||'recording')+'.jpg';
    while(used[file])file=file.replace(/\.jpg$/,'_b.jpg');used[file]=1;
-   try{const{blob}=await toBlob(r,'image/jpeg','#ffffff');z.file(file,blob);rout.push({id:r.id,name:r.name||'',link:r.link||'',date:r.date,ts:r.ts||r.date,feedback:r.feedback||null,file})}catch(e){fail++}
+   try{const{blob}=await toBlob(r,'image/jpeg','#ffffff');z.file(file,blob);const pages=[];for(const [i,pp] of (r.pages||[]).entries()){try{const f2=file.replace(/\.jpg$/,'_blatt'+(i+2)+'.jpg');const{blob:b2}=await toBlob(pp,'image/jpeg','#ffffff');z.file(f2,b2);pages.push(f2)}catch(e){fail++}}rout.push({id:r.id,name:r.name||'',link:r.link||'',notes:r.notes||'',date:r.date,ts:r.ts||r.date,feedback:r.feedback||null,file,pages})}catch(e){fail++}
   }
   const wout=wishes().map(w=>({id:w.id,name:w.name,ts:w.ts}));
   z.file('sketchanary.json',JSON.stringify({app:'Sketchanary',format:2,exported:new Date().toISOString(),terms:out,wishes:wout,recs:rout},null,2));
@@ -1359,7 +1372,7 @@ async function importZip(file){
    await save(t);
   }
   for(const w of iW)await sSave('wish',{id:w.id||nid(),name:w.name,ts:w.ts||Date.now()});
-  let dr=0;for(const r of iR){try{const b=await z.file(r.file).async('blob'),n=await storeBlob(new Blob([b],{type:'image/jpeg'}));await sSave('rec',{id:r.id||nid(),name:r.name||'',link:r.link||'',date:r.date||Date.now(),ts:r.ts||Date.now(),feedback:r.feedback||null,asset:n.asset,url:n.url});dr++}catch(e){}}
+  let dr=0;for(const r of iR){try{const b=await z.file(r.file).async('blob'),n=await storeBlob(new Blob([b],{type:'image/jpeg'}));const pages=[];for(const f2 of (r.pages||[])){try{const b2=await z.file(f2).async('blob'),n2=await storeBlob(new Blob([b2],{type:'image/jpeg'}));pages.push(n2.url&&!n2.asset?{url:n2.url}:{asset:n2.asset})}catch(e){}}await sSave('rec',{id:r.id||nid(),name:r.name||'',link:r.link||'',notes:r.notes||'',date:r.date||Date.now(),ts:r.ts||Date.now(),feedback:r.feedback||null,asset:n.asset,url:n.url,pages});dr++}catch(e){}}
   closeSheet();toast(`Eingespielt: ${done} Symbole${dr?`, ${dr} Recordings`:''}${iW.length?`, ${iW.length} Wünsche`:''} ✓`);
  });
  const h=sheet.querySelector('p');if(h)h.textContent=`${inc.length} Begriffe mit ${nS} Symbolen – davon ${newS} neu${iR.length?`, ${iR.length} neue Recordings`:''}${iW.length?`, ${iW.length} neue Wünsche`:''}. Vorhandenes bleibt erhalten, nichts wird gelöscht.`;
@@ -1378,9 +1391,9 @@ $('#filters').addEventListener('click',e=>{const b=e.target.closest('[data-f]');
 $('#tTerms').onclick=()=>{tab='terms';render()};$('#tSyms').onclick=()=>{tab='syms';render()};$('#tWish').onclick=()=>{tab='wish';fopen=false;render()};let lastHeft='terms';$('#aHeft').onclick=()=>{tab=lastHeft;render();scrollTo(0,0)};$('#aReise').onclick=()=>{if(tab!=='rec')lastHeft=tab;tab='rec';fopen=false;render();scrollTo(0,0)};
 if(window.SKETCH_SYNC){const bb=$('#bakBtn');bb.setAttribute('aria-label','Dropbox');bb.title='Dropbox';bb.querySelector('svg').innerHTML='<path d="M7 18a4.5 4.5 0 0 1-.6-9 6 6 0 0 1 11.6 1.5A3.8 3.8 0 0 1 17.5 18z"/>'}
 $('#bakBtn').onclick=()=>window.SKETCH_SYNC?dbxSheet():bakSheet();$('#badgeBtn').onclick=badgeSheet;$('#step').addEventListener('click',e=>{const sg=e.target.closest('[data-a]');if(!sg)return;if(sg.dataset.a==='stepGo')stepGo();else if(sg.dataset.a==='stepSnooze'){setMeta({stepSnooze:today()});toast('Für heute ausgeblendet – morgen ist er wieder da.')}});$('#cheer').onclick=()=>{clearTimeout($('#cheer')._t);endCheer()};
-$('#newBtn').onclick=()=>{if(tab==='rec'){if(!local&&!assets)return toast('Hochladen geht nur mit Bearbeitungsrechten.');$('#recFile').click()}else if(tab==='wish'){const i=$('#wIn');if(i)i.focus()}else newTerm(q.trim())};
+$('#newBtn').onclick=()=>{if(tab==='rec'){if(!local&&!assets)return toast('Hochladen geht nur mit Bearbeitungsrechten.');sheet.dataset.addpg='';$('#recFile').click()}else if(tab==='wish'){const i=$('#wIn');if(i)i.focus()}else newTerm(q.trim())};
 $('#pageFile').addEventListener('change',e=>{const f=e.target.files[0];e.target.value='';if(f){if(draft){draft=null}cutPage(f)}});
-$('#recFile').addEventListener('change',e=>{const f=e.target.files[0];e.target.value='';if(f)newRecFrom(f)});
+$('#recFile').addEventListener('change',e=>{const fs=[...e.target.files];e.target.value='';if(sheet.dataset.addpg){const id=sheet.dataset.addpg;sheet.dataset.addpg='';if(fs.length)recAddPages(id,fs);return}if(fs.length)newRecFrom(fs[0],fs.slice(1))});
 ov.addEventListener('click',e=>{if(e.target===ov)closeSheet()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!ov.hidden)closeSheet()});
 $('#main').addEventListener('click',e=>{
@@ -1402,12 +1415,12 @@ sheet.addEventListener('click',e=>{
  const bb=e.target.closest('[data-b]');if(bb){const k=bb.dataset.b;if(k==='zip')exportZip();else if(k==='pdf')exportPdf();else if(k==='imp'&&!local&&!assets){e.preventDefault();toast('Einspielen geht nur mit Bearbeitungsrechten.')}return}
  const cl=e.target.closest('[data-cutlab]');if(cl&&CUT){const v=cl.dataset.cutlab;CUT.labels=CUT.labels.includes(v)?CUT.labels.filter(x=>x!==v):[...CUT.labels,v];cl.classList.toggle('on');return}
  const rt2=e.target.closest('[data-a=readTitle]');if(rt2){const r=recs().find(x=>x.id===sheet.dataset.rec);if(r)readTitle(r,null,true);return}
- const ca=e.target.closest('[data-a=cutSave],[data-a=cutDone],[data-a=recCut]');if(ca){const k=ca.dataset.a;if(k==='cutSave')cutSave();else if(k==='cutDone')cutDone();else{const r=recs().find(x=>x.id===sheet.dataset.rec);if(r)cutPage(src(r),{title:'Symbole aus dem Recording'})}return}
+ const ca=e.target.closest('[data-a=cutSave],[data-a=cutDone],[data-a=recCut]');if(ca){const k=ca.dataset.a;if(k==='cutSave')cutSave();else if(k==='cutDone')cutDone();else{const r=recs().find(x=>x.id===sheet.dataset.rec);if(r)cutPage(src(recImgs(r)[+(ca.dataset.pg||0)]||r),{title:'Symbole aus dem Recording'})}return}
  if(e.target.id==='cutBg'||e.target.closest('#cutBg'))return setTimeout(cutPreview,0);
  const dcol=e.target.closest('[data-dcol]');if(dcol&&draft){const v=dcol.dataset.dcol;draft.cols=draft.cols.includes(v)?draft.cols.filter(x=>x!==v):[...draft.cols,v];$('#dCols').innerHTML=colChips(draft.cols,'data-dcol');return}
  const tcol=e.target.closest('[data-col]');if(tcol&&t){const v=tcol.dataset.col,C=t.cols||[];t.cols=C.includes(v)?C.filter(x=>x!==v):[...C,v];tcol.classList.toggle('on');tcol.setAttribute('aria-pressed',t.cols.includes(v));save(t);return}
  const rr=recs().find(x=>x.id===sheet.dataset.rec);
- const ra=e.target.closest('[data-a=getFb],[data-a=delRec]');if(ra&&rr){if(ra.dataset.a==='getFb')getFeedback(rr);else confirmSheet('Dieses Recording löschen?','Löschen',()=>{sDel('rec',rr);if(rr.asset&&assets)assets.delete(rr.asset).catch(()=>{});closeSheet();toast('Recording gelöscht')});return}
+ const ra=e.target.closest('[data-a=getFb],[data-a=delRec]');if(ra&&rr){if(ra.dataset.a==='getFb')getFeedback(rr);else confirmSheet('Dieses Recording löschen?','Löschen',()=>{sDel('rec',rr);if(assets)for(const x of recImgs(rr))if(x.asset)assets.delete(x.asset).catch(()=>{});closeSheet();toast('Recording gelöscht')});return}
  const dc=e.target.closest('[data-dchip]');if(dc&&draft){const[i,v]=dc.dataset.dchip.split('|'),sy=draft.symbols[+i];if(sy){const L=labs(sy);sy.labels=L.includes(v)?L.filter(x=>x!==v):[...L,v];drawDraftSyms()}return}
  const ee=e.target.closest('[data-e]');if(ee&&E){const v=ee.dataset.e;if(v==='erase'){setErase(!E.erasing);return}if(v==='undo'){eraseUndo();return}if(v==='fine'){enterFine();return}if(v==='unfine'){exitFine();return}if(v==='full'){E.c={x:0,y:0,w:1,h:1};if(E.sq)squarify();else edCrop();return}if(v==='l')E.r90=(E.r90+3)%4;if(v==='r')E.r90=(E.r90+1)%4;if(v==='reset'){E.r90=0;E.fine=0;$('#fine').value=0}edBuild();return}
  if(y&&!draft)return symSheet(...y.dataset.sym.split('|'));
@@ -1422,7 +1435,9 @@ sheet.addEventListener('click',e=>{
  else if(k==='dbxNow')window.SKETCH_SYNC.sync(true);
  else if(k==='dbxOff'){if(confirm('Dropbox auf diesem Gerät trennen? Deine Daten bleiben in Dropbox und hier.')){window.SKETCH_SYNC.dbx.disconnect();toast('Getrennt')}}
  else if(k==='dbxOk'){const c=($('#dbxCode')||{}).value||'';if(!c.trim())return toast('Bitte den Code von Dropbox einfügen');window.SKETCH_SYNC.dbx.finish(c).then(()=>{toast('Mit Dropbox verbunden ✓');sheet.dataset.dbx='1';window.SKETCH_SYNC.sync(true)}).catch(err=>toast(err instanceof TypeError?'Keine Verbindung zu Dropbox':'Der Code hat nicht geklappt – bitte nochmal ab Schritt 1'))}
- else if(k==='recCrop'){const r=recs().find(x=>x.id===sheet.dataset.rec);if(r)recCrop(r)}
+ else if(k==='recCrop'){const r=recs().find(x=>x.id===sheet.dataset.rec);if(r)recCrop(r,+(a.dataset.pg||0))}
+ else if(k==='recPgAdd'){sheet.dataset.addpg=sheet.dataset.rec;$('#recFile').click()}
+ else if(k==='recPgDel'){const r=recs().find(x=>x.id===sheet.dataset.rec),i=+(a.dataset.pg||0);if(r)confirmSheet('Dieses Blatt aus dem Recording entfernen?','Entfernen',async()=>{const im=recImgs(r),gone=im[i],rest=im.filter((_,j)=>j!==i);r.asset=rest[0].asset;r.url=rest[0].url;if(!r.url)delete r.url;if(!r.asset)delete r.asset;r.pages=rest.slice(1);await sSave('rec',r);if(gone&&gone.asset&&assets)assets.delete(gone.asset).catch(()=>{});recSheet(r.id)})}
  else if(k==='edCancel'&&edDone)edDone('skip');
  else if(k==='edOrig'&&edDone)edDone('orig');
  else if(k==='delTerm'&&t)confirmSheet(`„${esc(t.name)}“ mit ${t.symbols.length} Symbol${t.symbols.length===1?'':'en'} löschen?`,'Löschen',()=>{removeTerm(t);closeSheet();toast('Begriff gelöscht')});
