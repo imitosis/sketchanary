@@ -1381,7 +1381,17 @@ function confirmSheet(text,yes,onYes){
  openSheet(`<h2 class="name" style="margin:0 0 8px">${text}</h2><p style="color:var(--mute);margin:0">Das kann nicht rückgängig gemacht werden.</p><div class="actions"><span class="sp"></span><button class="btn ghost" data-a="close">Abbrechen</button><button class="btn danger" id="yes">${yes}</button></div>`);
  $('#yes').onclick=onYes;
 }
-window.toast=m=>toast(m);let tt;function toast(m){const e=$('#toast');e.textContent=m;e.hidden=false;clearTimeout(tt);tt=setTimeout(()=>e.hidden=true,3200)}
+window.toast=m=>toast(m);
+/* Selbst-Aktualisierung (GitHub-Version): neue Version erkennen und laden, sobald nichts offen ist */
+const BUILD='2026-12-10b';
+(function(){if(!window.SKETCH_SYNC)return;let pend=false;
+ const ok=()=>sheet.hidden&&!document.querySelector('.ov:not([hidden])');
+ const go=()=>{if(ok()){toast('Neue Version wird geladen …');setTimeout(()=>location.reload(),600)}else pend=true};
+ const check=()=>fetch('version.json?'+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.json():null).then(j=>{if(j&&j.build&&j.build!==BUILD)go()}).catch(()=>{});
+ document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')check()});
+ setInterval(()=>{if(pend&&ok()){pend=false;go()}},3000);setTimeout(check,4000);
+})();
+let tt;function toast(m){const e=$('#toast');e.textContent=m;e.hidden=false;clearTimeout(tt);tt=setTimeout(()=>e.hidden=true,3200)}
 
 /* ---------- events ---------- */
 $('#q').addEventListener('input',e=>{q=e.target.value;$('#qx').hidden=!q;render()});
