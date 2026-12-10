@@ -372,7 +372,7 @@ body.hasstep .toast{bottom:calc(140px + env(safe-area-inset-bottom))}
    Abgleich: pro Eintrag gewinnt die neuere Änderung; Löschungen werden als Grabstein gemerkt. */
 (function(){
  if(window.claude&&window.claude.use)return; // auf claude.ai: Original verwenden
- const DBX_KEY='__DBX_KEY__';
+ const DBX_KEY='oetb4vtsgft6d3h';
  const urls={},btype={};window.__blobUrl=id=>urls[id]||'';
  const open=()=>new Promise((res,rej)=>{const r=indexedDB.open('sketchanary',2);r.onupgradeneeded=()=>{const d=r.result;for(const n of ['docs','blobs','kv'])if(!d.objectStoreNames.contains(n))d.createObjectStore(n)};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
  const dbp=open();
@@ -1383,7 +1383,7 @@ function confirmSheet(text,yes,onYes){
 }
 window.toast=m=>toast(m);
 /* Selbst-Aktualisierung (GitHub-Version): neue Version erkennen und laden, sobald nichts offen ist */
-const BUILD='2026-12-10b';
+const BUILD='2026-12-10c';
 (function(){if(!window.SKETCH_SYNC)return;let pend=false;
  const ok=()=>sheet.hidden&&!document.querySelector('.ov:not([hidden])');
  const go=()=>{if(ok()){toast('Neue Version wird geladen …');setTimeout(()=>location.reload(),600)}else pend=true};
